@@ -357,6 +357,11 @@ export function createHandler({
       return { ok: true };
     }
     if (path === "/uploads" && method === "POST") {
+      must(
+        drive.configured !== false,
+        503,
+        "Google Drive ещё не подключён администратором.",
+      );
       const b = await jsonBody(req);
       const taskId = id(b.taskId);
       const t = await get(`tasks/${taskId}`);
@@ -704,7 +709,14 @@ export function createHandler({
         pathname.replace(/^.*\/practicum-api(?=\/|$)/, "").replace(/\/$/, "") ||
         "/";
       if (path === "/health" && req.method === "GET")
-        return Response.json({ ok: true, version: "0.1.0" }, { headers });
+        return Response.json(
+          {
+            ok: true,
+            version: "0.1.0",
+            driveConfigured: drive.configured !== false,
+          },
+          { headers },
+        );
       const token = req.headers
         .get("authorization")
         ?.match(/^Bearer ([^ ]+)$/)?.[1];

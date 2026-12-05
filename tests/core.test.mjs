@@ -340,6 +340,23 @@ test("reservations enforce personal quota before any Drive upload is created", a
   assert.equal(r.status, 413);
   assert.equal(f.files.size, 0);
 });
+test("unconfigured Drive leaves authentication working and reserves no space", async () => {
+  const f = fixture();
+  f.drive.configured = false;
+  assert.equal((await f.call("student", "/me")).status, 200);
+  const health = await (await f.call(null, "/health")).json();
+  assert.equal(health.driveConfigured, false);
+  const response = await f.call("student", "/uploads", "POST", {
+    taskId: "task1",
+    kind: "submission",
+    name: "result.docx",
+    size: 4,
+    fingerprint: "a".repeat(64),
+  });
+  assert.equal(response.status, 503);
+  assert.equal(f.data.get("profiles/student").reservedBytes, 0);
+  assert.equal(f.files.size, 0);
+});
 test("foreign upload session is inaccessible and never leaks Google session URL", async () => {
   const f = fixture();
   const u = await f.init();

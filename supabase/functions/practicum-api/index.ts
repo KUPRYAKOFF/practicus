@@ -1,4 +1,4 @@
-import { createHandler } from "./core.mjs";
+import { createHandler, HttpError } from "./core.mjs";
 import {
   cachedToken,
   serviceAccountToken,
@@ -23,12 +23,30 @@ const auth = makeFirebaseAuth({
   apiKey: required("FIREBASE_WEB_API_KEY"),
   accessToken,
 });
-const drive = makeDrive({
-  clientId: required("GOOGLE_CLIENT_ID"),
-  clientSecret: required("GOOGLE_CLIENT_SECRET"),
-  refreshToken: required("GOOGLE_REFRESH_TOKEN"),
-  rootFolderId: required("DRIVE_ROOT_FOLDER_ID"),
-});
+const driveConfig = {
+  clientId: Deno.env.get("GOOGLE_CLIENT_ID") || "",
+  clientSecret: Deno.env.get("GOOGLE_CLIENT_SECRET") || "",
+  refreshToken: Deno.env.get("GOOGLE_REFRESH_TOKEN") || "",
+  rootFolderId: Deno.env.get("DRIVE_ROOT_FOLDER_ID") || "",
+};
+const unavailable = async () => {
+  throw new HttpError(503, "Google Drive ещё не подключён администратором.");
+};
+// Auth and database can be verified before the owner's Drive consent is complete.
+// File operations fail closed and do not reserve space until Drive is configured.
+const drive = Object.values(driveConfig).every(Boolean)
+  ? { ...makeDrive(driveConfig), configured: true }
+  : {
+      configured: false,
+      rootFolderId: "",
+      start: unavailable,
+      status: unavailable,
+      chunk: unavailable,
+      metadata: unavailable,
+      download: unavailable,
+      cancel: unavailable,
+      trash: unavailable,
+    };
 const origins = required("ALLOWED_ORIGINS")
   .split(",")
   .map((s) => s.trim())
