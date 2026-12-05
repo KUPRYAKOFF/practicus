@@ -1,0 +1,20 @@
+rules_version = '2';
+// Prototype. All browser access is denied, including authenticated requests.
+// The server uses IAM and validates role, group, ownership and schema in core.mjs.
+// Standard edition, Native mode, database (default).
+// profiles/{uid}: name,email,role,groupId,active,usedBytes,reservedBytes,createdAt.
+// groups/{id}: name,studentCount,createdAt.
+// tasks/{id}: title,description,groupId,ownerId,dueAt,state,materialId,
+//             submittedCount,reviewedCount,createdAt.
+// submissions/{taskId}__{uid}: taskId,uid,studentName,groupId,uploadId,
+//                            status,grade,feedback,submittedAt,reviewedAt.
+// uploads/{id}: uid,taskId,kind,name,size,mime,state,sessionUrl,fileId,
+//              createdAt,expiresAt. sessionUrl must never reach the browser.
+// locks/{uid}__{taskId}__{kind}: uploadId. Prevents multiple pending uploads.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

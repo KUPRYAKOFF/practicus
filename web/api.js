@@ -1,57 +1,182 @@
-export class RemoteApi {
-  constructor(url) {this.url=url;this.token=null;this.pending=new Map();this.target=null;this.origin=null;}
-  async connect() {
-    if(this.target) return;
-    if(this.connecting) return this.connecting;
-    const parsed=new URL(this.url);
-    if(parsed.origin!=='https://script.google.com' || !/^\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(parsed.pathname)) throw new Error('Проверьте URL опубликованного Apps Script');
-    this.channel=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
-    this.connecting=new Promise((resolve,reject)=>{
-      const timeout=setTimeout(()=>{this.destroy();reject(new Error('Apps Script не ответил. Проверьте публикацию с доступом «Все».'));},30000);
-      this.listener=event=>{
-        const data=event.data;
-        if(data?.channel!==this.channel) return;
-        if(!/^https:\/\/[a-z0-9-]+\.googleusercontent\.com$/.test(event.origin) && event.origin!=='https://script.google.com') return;
-        if(data.type==='ready' && !this.target) {
-          this.target=event.source;this.origin=event.origin;clearTimeout(timeout);resolve();return;
+import { config } from "./config.js";
+export async function createClient() {
+  if (config.mode === "demo") {
+    const { createDemo } = await import("./demo.js");
+    return createDemo();
+  }
+  if (
+    !config.apiBase.startsWith("https://") ||
+    !config.firebase.apiKey ||
+    !config.firebase.projectId
+  )
+    throw new Error("Сервис ещё не подключён. Заполните web/config.js.");
+  const [{ initializeApp }, sdk] = await Promise.all([
+    import("https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js"),
+    import("https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js"),
+  ]);
+  const auth = sdk.getAuth(initializeApp(config.firebase));
+  await sdk.setPersistence(auth, sdk.browserSessionPersistence);
+  await new Promise((resolve) => {
+    const stop = sdk.onAuthStateChanged(auth, () => {
+      stop();
+      resolve();
+    });
+  });
+  async function request(
+    path,
+    { method = "GET", body, raw = false } = {},
+    refreshed = false,
+  ) {
+    if (!auth.currentUser) throw new Error("Сначала войдите в учётную запись.");
+    let r;
+    try {
+      r = await fetch(`${config.apiBase.replace(/\/$/, "")}${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${await auth.currentUser.getIdToken(refreshed)}`,
+          ...(raw ? {} : { "Content-Type": "application/json" }),
+        },
+        ...(body === undefined
+          ? {}
+          : { body: raw ? body : JSON.stringify(body) }),
+        signal: AbortSignal.timeout(60000),
+      });
+    } catch {
+      throw new Error(
+        "Нет ответа от сервера. Проверьте подключение и повторите действие.",
+      );
+    }
+    if (r.status === 401 && !refreshed)
+      return request(path, { method, body, raw }, true);
+    if (!r.ok) {
+      let msg = "Не удалось выполнить запрос.";
+      try {
+        msg = (await r.json()).error || msg;
+      } catch {}
+      const e = new Error(msg);
+      e.status = r.status;
+      throw e;
+    }
+    return path.startsWith("/files/") ? r : r.json();
+  }
+  return {
+    demo: false,
+    hasSession: () => Boolean(auth.currentUser),
+    async login(email, password) {
+      try {
+        await sdk.signInWithEmailAndPassword(auth, email, password);
+      } catch (e) {
+        if (e.code === "auth/network-request-failed")
+          throw new Error("Не удалось подключиться к Firebase.");
+        throw new Error("Не удалось войти. Проверьте почту и пароль.");
+      }
+    },
+    async logout() {
+      await sdk.signOut(auth);
+    },
+    request,
+    async upload(taskId, kind, file, progress) {
+      if (!file || file.size < 1 || file.size > 25 * 1024 * 1024)
+        throw new Error("Выберите файл размером до 25 МБ.");
+      progress(0, "Проверяем файл…");
+      const fingerprint = Array.from(
+        new Uint8Array(
+          await crypto.subtle.digest("SHA-256", await file.arrayBuffer()),
+        ),
+      )
+        .map((x) => x.toString(16).padStart(2, "0"))
+        .join("");
+      const key = `practicum-upload:${auth.currentUser.uid}:${taskId}:${kind}`;
+      let upload;
+      const previousId = localStorage.getItem(key);
+      if (previousId) {
+        try {
+          const previous = await request(`/uploads/${previousId}`);
+          if (
+            previous.fingerprint === fingerprint &&
+            previous.name === file.name &&
+            previous.size === file.size
+          ) {
+            if (previous.state === "complete") {
+              localStorage.removeItem(key);
+              progress(100, "Файл уже сохранён");
+              return previous;
+            }
+            if (previous.state === "pending") upload = previous;
+          }
+        } catch (e) {
+          if (![404, 410].includes(e.status)) throw e;
+          localStorage.removeItem(key);
         }
-        if(event.source!==this.target || event.origin!==this.origin || data.type!=='response') return;
-        const pending=this.pending.get(data.id);if(!pending)return;
-        clearTimeout(pending.timeout);this.pending.delete(data.id);
-        if(data.result?.ok) pending.resolve(data.result.data);
-        else {const error=new Error(data.result?.error?.message || 'Ошибка сервера');error.code=data.result?.error?.code;pending.reject(error);}
+      }
+      upload ||= await request("/uploads", {
+        method: "POST",
+        body: { taskId, kind, name: file.name, size: file.size, fingerprint },
+      });
+      localStorage.setItem(key, upload.id);
+      let state = await request(`/uploads/${upload.id}/status`);
+      let offset = state.offset;
+      let failures = 0;
+      while (offset < file.size) {
+        progress(Math.round((offset / file.size) * 100), "Загружаем файл…");
+        try {
+          state = await request(
+            `/uploads/${upload.id}/chunk?offset=${offset}`,
+            {
+              method: "PUT",
+              body: file.slice(
+                offset,
+                Math.min(offset + 4 * 1024 * 1024, file.size),
+              ),
+              raw: true,
+            },
+          );
+          if (state.offset <= offset)
+            throw new Error("Сервер не подтвердил получение части файла.");
+          offset = state.offset;
+          failures = 0;
+        } catch (e) {
+          if (e.status && ![409, 429, 500, 502, 503, 504].includes(e.status))
+            throw e;
+          if (++failures > 3) throw e;
+          progress(
+            Math.round((offset / file.size) * 100),
+            "Соединение прервалось. Повторяем…",
+          );
+          await new Promise((resolve) => setTimeout(resolve, failures * 1000));
+          state = await request(`/uploads/${upload.id}/status`);
+          offset = state.offset;
+        }
+      }
+      progress(99, "Подтверждаем сохранение…");
+      const completed = await request(`/uploads/${upload.id}/complete`, {
+        method: "POST",
+        body: {},
+      });
+      localStorage.removeItem(key);
+      progress(100, "Файл сохранён");
+      return completed;
+    },
+    async cancelUpload(taskId, kind) {
+      const key = `practicum-upload:${auth.currentUser.uid}:${taskId}:${kind}`;
+      const uploadId = localStorage.getItem(key);
+      if (!uploadId)
+        throw new Error(
+          "В этом браузере нет незавершённой загрузки. Выберите исходный файл, чтобы продолжить.",
+        );
+      await request(`/uploads/${uploadId}/cancel`, {
+        method: "POST",
+        body: {},
+      });
+      localStorage.removeItem(key);
+    },
+    async file(uploadId) {
+      const r = await request(`/files/${encodeURIComponent(uploadId)}`);
+      return {
+        blob: await r.blob(),
+        name: decodeURIComponent(r.headers.get("X-File-Name") || "download"),
+        mime: r.headers.get("X-File-Mime") || "application/octet-stream",
       };
-      window.addEventListener('message',this.listener);
-      this.frame=document.createElement('iframe');this.frame.hidden=true;this.frame.title='Защищённое соединение';
-      parsed.searchParams.set('channel',this.channel);this.frame.src=parsed.href;document.body.append(this.frame);
-    });
-    return this.connecting;
-  }
-  async send(message,timeoutMs=120000) {
-    await this.connect();
-    const id=crypto.randomUUID();
-    return new Promise((resolve,reject)=>{
-      const timeout=setTimeout(()=>{this.pending.delete(id);const e=new Error('Ответ задержался. Если вы загружали файлы, проверьте состояние операции перед повторной сдачей.');e.code='TIMEOUT';reject(e);},timeoutMs);
-      this.pending.set(id,{resolve,reject,timeout});
-      this.target.postMessage({...message,id,channel:this.channel},this.origin);
-    });
-  }
-  call(action,payload={}) {return this.send({type:'rpc',request:{action,token:this.token,payload}});}
-  upload(reservationId,files) {return this.send({type:'upload',token:this.token,reservation_id:reservationId,files},125000);}
-  destroy() {
-    if(this.listener)window.removeEventListener('message',this.listener);
-    this.frame?.remove();this.target=null;this.connecting=null;this.token=null;
-    for(const p of this.pending.values()){clearTimeout(p.timeout);p.reject(new Error('Соединение закрыто'));}this.pending.clear();
-  }
-}
-export async function downloadFile(api,file,onProgress=()=>{}) {
-  const chunks=[];let offset=0;
-  while(offset<file.size) {
-    const chunk=await api.call('downloadChunk',{file_id:file.id,offset});
-    const binary=atob(chunk.data),bytes=Uint8Array.from(binary,c=>c.charCodeAt(0));
-    if(chunk.offset!==offset || bytes.length!==chunk.size || chunk.total!==file.size) throw new Error('Размер скачиваемого файла изменился');
-    chunks.push(bytes);offset+=bytes.length;onProgress(offset/file.size);
-  }
-  const url=URL.createObjectURL(new Blob(chunks,{type:file.type || 'application/octet-stream'}));
-  const link=document.createElement('a');link.href=url;link.download=file.name;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+    },
+  };
 }

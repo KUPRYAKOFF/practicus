@@ -1,120 +1,150 @@
-# Развёртывание: GitHub Pages + один выделенный Google-аккаунт
+# Подключение сервисов
 
-Apps Script, Google Sheets и закрытый Google Drive размещаются в **одном новом аккаунте, созданном специально для Practicus**. Личный Google-аккаунт пользователя не участвует. Интерфейс остаётся на GitHub Pages. Платные сервисы, отдельный OAuth-клиент и сохранённый refresh token не нужны.
+Эта инструкция рассчитана на Windows 11 / PowerShell и Node.js 22+. Все команды выполняются в корне репозитория. Секреты не нужно отправлять в чат или размещать на GitHub.
 
-## 1. Подготовьте аккаунт приложения
+## 1. GitHub Pages и проверка демо
 
-Зарегистрируйте выделенный аккаунт, включите двухфакторную защиту и настройте восстановление доступа. Используйте отдельный профиль браузера, чтобы не создать ресурсы в личном аккаунте. Пароль Google и токены не нужно передавать в чат.
+1. В репозитории откройте Settings → Pages → Source → **GitHub Actions**.
+2. Workflow `Publish Practicum` публикует папку `web` при изменении `main`.
+3. После успешного workflow ожидаемый адрес для этого репозитория: `https://kupryakoff.github.io/practicus/`. Это ожидаемый адрес, а не гарантия выполненного развёртывания.
+4. Проверьте оба демонстрационных кабинета. Демо-файлы не попадают на Google Drive.
 
-В этом аккаунте откройте https://script.google.com/ и создайте проект **Practicus**. Доступ редактора предоставляйте только доверенным администраторам: редактор может получить доступ к Script Properties. Студентам и преподавателям доступ к проекту, таблице или папке не выдаётся.
+## 2. Firebase
 
-## 2. Вставьте готовые файлы
+Откройте https://console.firebase.google.com/ и создайте проект без подключения платёжного аккаунта. Аналитика для этого приложения не нужна.
 
-Комплект находится прямо в [apps-script](../apps-script):
+1. Authentication → Sign-in method → включите **Email/Password**.
+2. Authentication → Settings → Authorized domains → добавьте `kupryakoff.github.io` и `localhost` без протокола, пути и порта.
+3. Firestore Database → создайте **Standard edition**, Native mode, `(default)`. Для этого бесплатного прототипа Enterprise не используется. Выберите доступный регион с подходящей задержкой и учтите, что регион базы впоследствии не меняется простым переключателем.
+4. Используйте production/locked mode и замените правила содержимым корневого `firestore.rules`; опубликуйте их.
+5. Project Settings → General → добавьте Web app и сохраните публичные `apiKey`, `authDomain`, `projectId`, `appId` для шага 7.
+6. Authentication → Users → Add user: создайте **свою** учётную запись с email и паролем. Скопируйте её UID. Не используйте пароль Google-аккаунта как пароль сервиса.
 
-- [Main.gs](../apps-script/Main.gs) — Script-файл Main, может заменить автоматически созданный Code.gs.
-- [Core.gs](../apps-script/Core.gs) — Script-файл Core.
-- [Bridge.html](../apps-script/Bridge.html) — HTML-файл Bridge.
-- [appsscript.json](../apps-script/appsscript.json) — манифест; включите Project Settings → Show appsscript.json manifest file in editor.
+Прямые чтение и запись Firestore из браузера запрещены, в том числе после входа. Все операции выполняет API с собственной проверкой полномочий. Публичный Firebase API key сам по себе доступ к данным не даёт. Даже если посторонний создаст Firebase Auth-пользователя через публичный API, без созданного администратором профиля он не получит доступа к приложению. Для защиты самих Auth-квот отдельно нужны ограничения API key/App Check и настройки проекта; в прототипе они не настраиваются автоматически.
 
-Для ручной установки Node.js и сборка не нужны. Создайте файлы в редакторе Apps Script и скопируйте содержимое из репозитория.
+### Сервисный аккаунт Firebase
 
-Core.gs генерируется из server/. Если меняете серверные исходники, выполните `npm ci` и `npm run build`: обновятся apps-script/Core.gs и dist/apps-script/Core.gs. CI проверяет соответствие готового файла исходникам. Последний успешный workflow также сохраняет комплект как artifact apps-script.
+В Google Cloud Console / IAM создайте отдельный сервисный аккаунт и JSON-ключ. Ему требуются роли **Cloud Datastore User** (`roles/datastore.user`) и **Firebase Authentication Admin** (`roles/firebaseauth.admin`) в вашем Firebase-проекте. Не выдавайте Owner ради работы приложения.
 
-Для clasp: выполните сборку, скопируйте .clasp.json.example в локальный .clasp.json, укажите scriptId, затем `npx @google/clasp login` и `npx @google/clasp push`. При входе выбирайте выделенный аккаунт. rootDir указывает на dist/apps-script. Включите Google Apps Script API в пользовательских настройках Apps Script. .clasp.json не коммитится.
+Сохраните файл локально как `secrets/firebase.json` (создайте папку `secrets`, если её ещё нет). Если используете существующий сервисный аккаунт из Firebase Admin SDK, проверьте его права.
 
-## 3. Включите Google Drive API
+Один раз создайте профиль администратора, подставив UID из Authentication:
 
-Манифест уже содержит разрешение Drive и сервис Google Drive API v3. В редакторе Apps Script проверьте **Services / Сервисы**: Google Drive API, версия **v3**, идентификатор **Drive**. Если сервиса нет, нажмите `+` и добавьте его.
-
-Для облачного проекта, автоматически созданного Apps Script, добавление сервиса обычно активирует API. Если вы сами привязали отдельный стандартный Google Cloud project, дополнительно включите Google Drive API в его консоли. Billing не требуется. Создавать Desktop OAuth client, client secret и refresh token не нужно.
-
-Скрипт получает разрешения владельца при первом запуске. Google-токен используется только на сервере для запросов к Drive и не выдаётся браузеру студента.
-
-## 4. Задайте Script Properties
-
-Откройте Project Settings → Script Properties:
-
-| Свойство | Значение |
-|---|---|
-| AUTH_SECRET | Не менее 32 случайных байт в base64; не обычный пароль |
-| PAGES_ORIGIN | `https://kupryakoff.github.io`, без пути /practicus и завершающего / |
-| INIT_ADMIN_LOGIN | Первый логин администратора приложения |
-| INIT_ADMIN_PASSWORD | Временный пароль приложения, 10–128 символов; это не пароль Google |
-| FILE_UPLOADS_ENABLED | true для приёма работ; false для временного отключения |
-| BACKUP_KEEP | Необязательно; 7 последних успешных копий, диапазон 2–30 |
-| MAINTENANCE_MODE | false в обычной работе; true на время восстановления |
-| FILE_LIMIT_BYTES | Необязательно; по умолчанию 26214400, допускается уменьшение |
-
-**DB_ID и DRIVE_ROOT_ID оставьте отсутствующими**: runInitialSetup создаст книгу и закрытую папку в выделенном аккаунте и сохранит их ID. Для повторной установки с существующими данными можно указать ID уже имеющейся закрытой книги и папки этого же аккаунта. Папка другого владельца отклоняется.
-
-Для генерации AUTH_SECRET на своём компьютере с Node.js:
-
-```sh
-node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+```powershell
+node tools/bootstrap-admin.mjs --service-account secrets/firebase.json --uid ВАШ_UID
 ```
 
-Альтернатива при установленном OpenSSL: `openssl rand -base64 32`. Секрет хранится только в Script Properties, не в GitHub.
+Команда проверяет существование Auth-пользователя, создаёт его профиль с ролью `admin` и отказывается повторно инициализировать администратора. Публичного маршрута bootstrap в API нет.
 
-## 5. Выполните runInitialSetup
+Если используется ограниченный API key, его ограничения должны разрешать Identity Toolkit API и Secure Token API для браузера. Для серверной проверки Firebase Auth нельзя применять к тому же ключу ограничения HTTP referrer, которые исключают серверные запросы: в таком случае создайте отдельный ключ для сервера с ограничением по API. Значение серверного ключа передаётся в `FIREBASE_WEB_API_KEY`.
 
-Сохраните файлы. Вверху редактора рядом с кнопками «Выполнить» / «Отладка» выберите **runInitialSetup** в выпадающем списке и нажмите «Выполнить» (Run). Если список ещё не обновился, сохраните проект и перезагрузите страницу. Подтвердите Google-разрешения **выделенного аккаунта приложения**, включая чтение своего email для проверки права запуска. Функция создаст:
+## 3. Google Drive API и OAuth
 
-1. Книгу Practicus_DB с нужными листами.
-2. Закрытую папку Practicus_Private_Storage в Drive этого же аккаунта.
-3. Первого администратора приложения и ежечасный триггер очистки.
-4. Закрытую папку Practicus_Metadata_Backups, ежедневный триггер metadataBackup_ и первую резервную копию метаданных.
+В Google Cloud Console того же проекта включите **Google Drive API**. OAuth-авторизация выполняется именно от вашего пользовательского аккаунта; сервисный аккаунт Firebase не используется как владелец личного Google Drive.
 
-Она проверит владельца папки и отсутствие публичного/domain-доступа, затем удалит INIT_ADMIN_LOGIN и INIT_ADMIN_PASSWORD из Script Properties. Внутренняя функция setup_ по-прежнему остаётся в коде: имена с подчёркиванием в конце редактор скрывает из списка запуска. Используйте runInitialSetup. Этот видимый запуск проверяет Google-идентичность и запрещён анонимному посетителю Web App; не добавляйте незащищённую публичную обёртку вокруг Core.setup().
+1. Настройте Google Auth Platform / OAuth consent screen: название приложения, почта поддержки, audience.
+2. Для доступа запросите только `https://www.googleapis.com/auth/drive.file`. Это разрешение на файлы приложения; полный `drive` не нужен.
+3. Создайте OAuth Client ID типа **Desktop app** и скачайте JSON как `secrets/oauth-client.json`.
+4. Перед постоянной эксплуатацией выведите OAuth-приложение из режима **Testing**, либо используйте Personal mode, если он доступен вашему аккаунту и соответствует сценарию. В обычном External / Testing refresh token с Drive scope истекает через 7 дней. Настройки Google могут потребовать дополнительные сведения об audience и приложении. Non-sensitive `drive.file` уменьшает требования к проверке, но не отменяет правила OAuth.
+5. На своём компьютере запустите:
 
-Повторный запуск использует сохранённые ID и не сбрасывает пользователей/данные. При ошибке API или прав исправьте настройку и повторите; не публикуйте папку для обхода ошибки.
-
-Проверьте, что книга и папка появились именно в выделенном аккаунте. Все файлы будут принадлежать ему и расходовать его квоту. Место Drive также используют другие сервисы Google; для замены комплектов нужен временный запас сверх пользовательских квот.
-
-## 6. Опубликуйте Web App и подключите интерфейс
-
-Deploy → New deployment → Web app:
-
-- Execute as: **Me** — выделенный аккаунт приложения.
-- Who has access: **Anyone / Все**, включая пользователей без Google-входа.
-
-Собственные логины приложения проверяются сервером. Публичная точка входа Web App не открывает Drive. Запрет анонимных Web Apps политикой аккаунта — ограничение, которое нужно проверить на прототипе.
-
-Production URL `/exec` запишите в web/config.js:
-
-```js
-window.PRACTICUS_CONFIG = Object.freeze({
-  apiUrl: 'https://script.google.com/macros/s/DEPLOYMENT_ID/exec',
-  name: 'Practicus',
-});
+```powershell
+node tools/connect-drive.mjs secrets/oauth-client.json
 ```
 
-Не используйте /dev. В config.js нельзя добавлять ID книги/папки, пароли или токены. После обновления кода Apps Script выбирайте Manage deployments → Edit → **New version**, сохраняя URL. После изменения разрешений подтвердите их заново. Изменение одних Script Properties не требует новой версии кода.
+Откройте выведенную ссылку в браузере **этого же компьютера**, выберите аккаунт владельца Диска и предоставьте разрешение. Скрипт слушает только loopback `127.0.0.1:8765`, проверяет OAuth state и создаёт отдельную закрытую папку приложения на вашем Диске. При использовании OAuth-клиента типа Web app заранее добавьте redirect URI `http://127.0.0.1:8765/callback`.
 
-## 7. GitHub Pages
+Секреты и идентификатор папки сохранятся в `secrets/drive.env`. Повторный запуск не перезаписывает существующий файл: сначала сохраните нужный файл отдельно. Не публикуйте папку через «Доступ всем по ссылке».
 
-В KUPRYAKOFF/practicus откройте Settings → Pages → Source → **GitHub Actions**, затем Actions → Verify and release Practicus → Run workflow: release_ref=v1.0.0, deploy=true, Workflow from main. Сначала установите ту же версию Apps Script. Push в main теперь только проверяет и собирает код. Подробности — [RELEASE.md](RELEASE.md).
+## 4. Supabase
 
-Адрес после публикации: https://kupryakoff.github.io/practicus/. Пока apiUrl пустой, доступна только демонстрация. Workflow публикует dist/site. Google-секретов в исходниках и сборке быть не должно.
+Создайте Free-проект на https://supabase.com/dashboard. Его SQL-база и Supabase Auth приложению не нужны; используется только Edge Function. Не включайте платные дополнения ради этого прототипа.
 
-## 8. Начало работы
+Соберите серверную конфигурацию, подставив **публичный** Firebase API key:
 
-Войдите с временным паролем приложения и смените его. В Настройках проверьте версию сервера, владельца Drive и дату последнего backup. Создайте группы, пользователей и доступ преподавателя. Приём разрешается свойством FILE_UPLOADS_ENABLED=true; старый FILE_TRANSPORT_VERIFIED поддерживается только для совместимости, если новое свойство отсутствует.
+```powershell
+node tools/prepare-secrets.mjs --service-account secrets/firebase.json --api-key ВАШ_FIREBASE_API_KEY --origin https://kupryakoff.github.io
+```
 
-По решению владельца проверки загрузок и нагрузки исключены из условий выпуска. Они не заявляются пройденными. Развёртывание проверяет только совпадение версий интерфейса и сервера.
+Будет создан локальный `secrets/server.env`. Далее:
 
-## Импорт из Sheets
+```powershell
+npx -y supabase@latest login
+npx -y supabase@latest link --project-ref ВАШ_SUPABASE_PROJECT_REF
+npx -y supabase@latest secrets set --env-file secrets/server.env
+npx -y supabase@latest functions deploy practicum-api --no-verify-jwt
+```
 
-В UserIntake заполните обычным текстом full_name, login, role (student/teacher/admin), group_id (ID или точное название группы), subgroup (1/2 для студента). id, status и error оставьте пустыми. Не меняйте заголовки.
+`--no-verify-jwt` отключает проверку **Supabase JWT на шлюзе**. Входящие Firebase ID tokens функция самостоятельно проверяет через Google, затем читает активный профиль и роль. Оставлять маршруты без этой проверки нельзя. Не удаляйте код проверки Firebase при развёртывании.
 
-В кабинете администратора нажмите Пользователи → «Импорт из Sheets». Обрабатывается до 10 строк за запрос. Скопируйте однократно показанные пароли, исправьте строки error. Открытые пароли в таблице не сохраняются. Потерянный временный пароль заменяется сбросом через интерфейс.
+Функция использует `Deno.serve` и стандартные Web API, без npm-зависимостей. Папка с файлами `core.mjs`, `google.mjs`, `index.ts` должна попадать в один deployment. В случае ошибки JSON-конфигурации проверьте, что CLI сохранил `FIREBASE_SERVICE_ACCOUNT_JSON` как строку JSON с исходными `\n` в private key, а не с заменой их на пробелы. Значения секретов не логируйте.
 
-## Очистка и восстановление
+Адрес функции:
 
-housekeeping_ запускается раз в час. Старые поколения недоступны сразу; физическое удаление идёт очередью до 50 объектов за проход. В админке есть «Повторить очистку». Ошибки повторяются. Не удаляйте строки файлов и резервы вручную — они нужны для поиска незавершённых объектов.
+```text
+https://PROJECT_REF.supabase.co/functions/v1/practicum-api
+```
 
-Метаданные резервируются ежедневно; бинарные файлы не дублируются. Порядок создания копии, подготовки восстановления в отдельную таблицу и ручного переключения DB_ID описан в [RELEASE.md](RELEASE.md). Автоматического изменения рабочей базы нет.
+Маршрут `/health` должен отвечать `{"ok":true,"version":"0.1.0"}`. Health проверяет запуск функции, но не выполняет операции Firebase/Drive и не подтверждает правильность всех токенов.
 
-## Переход со старой схемы
+## 5. Дополнительные серверные ограничения
 
-Новая установка не требует прежних DRIVE_CLIENT_ID, DRIVE_CLIENT_SECRET и DRIVE_REFRESH_TOKEN. Если они уже были настроены, удалите их из Script Properties и отзовите ненужное разрешение старого OAuth-приложения. Автоматического переноса файлов между владельцами нет. Для чистой установки создайте проект в выделенном аккаунте и следуйте инструкции выше.
+`ALLOWED_ORIGINS` содержит **origin**, без `/practicus/`. Для Pages это `https://kupryakoff.github.io`. CORS дополняет проверку авторизации, но не заменяет её. Запрос без Origin всё равно обязан иметь действительный Firebase token и разрешённый профиль.
+
+Все данные приходят через API. Секретный IAM-ключ не должен попадать в браузер. Файлы скачиваются через API с `Content-Disposition: attachment` и `no-store`, общих публичных Drive-ссылок нет.
+
+## 6. Публикация правил через CLI (необязательно)
+
+Вместо ручной публикации в Firebase Console:
+
+```powershell
+npx -y firebase-tools@latest login
+npx -y firebase-tools@latest deploy --only firestore:rules --project ВАШ_FIREBASE_PROJECT_ID
+```
+
+Команда не подключает Blaze. Не развёртывайте Cloud Functions for Firebase: в этой архитектуре они не используются.
+
+## 7. Переключение интерфейса
+
+Отредактируйте `web/config.js`:
+
+```javascript
+export const config = {
+  appName: 'Практикум',
+  organization: 'Иркутский энергетический колледж',
+  mode: 'firebase',
+  apiBase: 'https://PROJECT_REF.supabase.co/functions/v1/practicum-api',
+  firebase: {
+    apiKey: 'ПУБЛИЧНЫЙ_FIREBASE_API_KEY',
+    authDomain: 'PROJECT_ID.firebaseapp.com',
+    projectId: 'PROJECT_ID',
+    appId: 'ВАШ_APP_ID',
+  },
+};
+```
+
+Закоммитьте только публичную конфигурацию. Секретов Google, IAM JSON и refresh token в этом файле быть не должно. После успешного workflow интерфейс переключится с демо на настоящий вход. При недоступности облачного API приложение покажет ошибку, а не переключится незаметно на демо.
+
+## 8. Проверка в реальных условиях
+
+1. Войдите администратором, создайте группу и тестового студента.
+2. Создайте черновик, прикрепите небольшой HTML, опубликуйте.
+3. В отдельном браузере/профиле войдите студентом. Проверьте назначение и просмотр HTML.
+4. Загрузите DOCX, убедитесь, что файл появился на вашем Диске и у преподавателя.
+5. Скачайте и откройте файл; выставьте оценку, проверьте её в кабинете студента.
+6. Верните на доработку, повторно отправьте файл, проверьте сброс старой оценки.
+7. На файле больше 4 МиБ прервите сеть, восстановите соединение и повторно выберите тот же файл. Проверьте продолжение и отсутствие повторной сдачи.
+8. Убедитесь, что студент другой группы и другой преподаватель не видят чужие работы.
+9. Повторите проверку из сети колледжа и мобильной сети. Затем проверьте несколько одновременных загрузок и квоты Firebase/Supabase/Drive.
+
+До этой проверки не считайте облачную интеграцию подтверждённой. Прототипные правила запрещают прямой клиентский доступ, а права API проверяются отдельно; перед широким запуском их нужно повторно проверить на реальном проекте.
+
+## Официальные материалы
+
+- Firebase Spark и Blaze: https://firebase.google.com/docs/projects/billing/firebase-pricing-plans
+- Firestore free quota: https://firebase.google.com/docs/firestore/pricing
+- Google OAuth offline access: https://developers.google.com/identity/protocols/oauth2/web-server
+- Срок refresh token в Testing: https://developers.google.com/identity/protocols/oauth2
+- Drive `drive.file`: https://developers.google.com/workspace/drive/api/guides/api-specific-auth
+- Возобновляемые загрузки: https://developers.google.com/workspace/drive/api/guides/manage-uploads
+- Supabase Free: https://supabase.com/pricing

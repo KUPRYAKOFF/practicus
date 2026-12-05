@@ -1,7 +1,9 @@
 node_modules/
-dist/
-.clasp.json
-.env*
+.env
+.env.*
 !.env.example
-*.log
-work/
+secrets/
+supabase/.temp/
+test-results/
+*.zip
+*-debug.log

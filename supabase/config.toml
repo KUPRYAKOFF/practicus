@@ -1,0 +1,4 @@
+[functions.practicum-api]
+# Вход проверяется Firebase Authentication внутри функции.
+# JWT Supabase здесь неприменим; это НЕ отключает проверку Firebase.
+verify_jwt = false
