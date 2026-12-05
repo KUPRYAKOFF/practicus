@@ -2,12 +2,13 @@
 export const config = {
   appName: "Практикум",
   organization: "Иркутский энергетический колледж",
-  mode: "demo", // После подключения сервисов: 'firebase'.
-  apiBase: "", // https://PROJECT.supabase.co/functions/v1/practicum-api
+  mode: "demo", // Переключить на 'firebase' после настройки серверных секретов и Google Drive.
+  apiBase: "https://piliwgnylbxaykdhzqlj.supabase.co/functions/v1/practicum-api",
   firebase: {
-    apiKey: "",
-    authDomain: "",
-    projectId: "",
-    appId: "",
+    apiKey: "AIzaSyDP5Ey_8cJKZRFARfJUWHa2imqyS_Jm-zs",
+    authDomain: "practicus-iek.firebaseapp.com",
+    projectId: "practicus-iek",
+    appId: "1:953515524953:web:5bb5359d4f285910d18248",
   },
 };
+
