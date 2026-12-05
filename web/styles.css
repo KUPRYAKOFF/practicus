@@ -1798,3 +1798,6 @@ dialog::backdrop {
     scroll-behavior: auto !important;
   }
 }
+
+.legal-footer { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px 24px; padding: 16px; background: #f5f7f6; color: #526762; font-size: 13px; }
+.legal-footer a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
